@@ -2,16 +2,29 @@
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="manifest" href="manifest.webmanifest"><title>Nuestra playa</title>
+<link rel="manifest" href="manifest.webmanifest"><title>Little Paradise</title>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#0f6e7a;font:17px "Trebuchet MS",sans-serif;color:#fff}
 canvas{width:100%;height:100%;touch-action:none;display:block}
 #inicio{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;background:#0f6e7a;padding:20px;text-align:center}
 button{font:inherit;font-size:20px;width:220px;padding:14px;border:0;border-radius:30px;background:#ffe3a3;color:#123}
 #estado{position:fixed;top:calc(env(safe-area-inset-top) + 8px);left:12px;right:12px;text-align:center;text-shadow:0 1px 4px #000;pointer-events:none}
+[hidden]{display:none!important}
+input{font:inherit;padding:12px;border:0;border-radius:12px;width:220px;box-sizing:border-box;color:#123;background:#fff}
+#chat{position:fixed;left:10px;bottom:calc(env(safe-area-inset-bottom) + 10px);width:min(330px,calc(100% - 20px))}
+#msgs{max-height:28vh;overflow-y:auto;text-shadow:0 1px 3px #000;overflow-wrap:anywhere;margin-bottom:6px}
+#chat input{width:100%}
+#salir{position:fixed;right:8px;top:calc(env(safe-area-inset-top) + 40px);width:auto;font-size:15px;padding:8px 14px}
 </style></head><body>
 <canvas id="c"></canvas><div id="estado"></div>
-<div id="inicio"><h1>¿Quién eres?</h1><button>Moisés</button><button>Grisbel</button><p>Arrastra el dedo para caminar. En computadora, usa WASD o las flechas.</p></div>
+<div id="inicio"><h1>Little Paradise</h1>
+<div id="quien"><p>¿Quién eres?</p><button data-yo="Moisés">Moisés</button> <button data-yo="Grisbel">Grisbel</button>
+<p>¿Aparato nuevo? Escribe la clave de activación y toca tu nombre.</p><input id="alta" type="password" placeholder="Clave de activación" autocomplete="off"></div>
+<div id="pide" hidden><p>Ya hay una sesión abierta. Escribe el código en el aparato que quieres conservar.</p><input id="codigo" type="password" placeholder="Código" autocomplete="off"><br><br><button id="usar">Conservar este</button><br><br><button id="cancelar">Cancelar</button></div>
+<p id="aviso" role="alert"></p></div>
+<div id="chat" hidden><div id="msgs"></div><input id="texto" maxlength="500" placeholder="Escribe y pulsa Enter" enterkeyhint="send"></div>
+<button id="salir" hidden>Salir</button>
+<script src="https://cdn.jsdelivr.net/npm/@simplewebauthn/browser@13.1.0/dist/bundle/index.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.54.0/babylon.js"></script>
 <script>
 const B = BABYLON, estado = document.getElementById("estado");
@@ -42,30 +55,86 @@ function avatar(nombre) {
 const camara = new B.FreeCamera("cam", new B.Vector3(0, 6, -9), escena);
 let yo, mio, ws, otro, meta, enviado = "", ultimo = 0, arrastre, dx = 0, dy = 0;
 const teclas = {};
+const $ = id => document.getElementById(id);
+const pendientes = new Map(), vistos = new Set();
+let sondeo;
+async function api(ruta, datos) {
+  const r = await fetch("/api/" + ruta, datos && { method: "POST", body: JSON.stringify(datos) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+function pantalla(cual) {
+  $("inicio").hidden = cual === "juego"; $("chat").hidden = $("salir").hidden = cual !== "juego";
+  $("quien").hidden = cual !== "quien"; $("pide").hidden = cual !== "codigo"; $("aviso").textContent = "";
+}
+function aplicar(d) {
+  clearInterval(sondeo);
+  if (d.estado === "dentro") {
+    yo = d.yo; pantalla("juego");
+    if (!mio) { mio = avatar(yo); mio.position.x = yo === "Moisés" ? -1.5 : 1.5; }
+    if (!ws || ws.readyState > 1) conectar();
+  } else if (d.estado === "codigo") {
+    pantalla("codigo");
+    sondeo = setInterval(() => api("estado").then(n => { if (n.estado !== "codigo") aplicar(n); }).catch(() => {}), 3000);
+  } else {
+    if (mio) return location.reload();
+    pantalla("quien");
+  }
+}
+const fallo = e => { $("aviso").textContent = e.message || "No se pudo. Revisa tu conexión."; };
+document.querySelectorAll("[data-yo]").forEach(b => b.onclick = async () => {
+  try {
+    const nombre = b.dataset.yo, clave = $("alta").value;
+    const { alta, options } = await api("opciones", { yo: nombre, ...(clave && { alta: clave }) });
+    const W = SimpleWebAuthnBrowser;
+    const resp = await (alta ? W.startRegistration : W.startAuthentication)({ optionsJSON: options });
+    $("alta").value = "";
+    aplicar(await api("verificar", { yo: nombre, reto: options.challenge, resp }));
+  } catch (e) { fallo(e); }
+});
+$("usar").onclick = () => api("codigo", { codigo: $("codigo").value }).then(d => { $("codigo").value = ""; aplicar(d); }).catch(fallo);
+$("cancelar").onclick = $("salir").onclick = () => api("salir", {}).then(() => location.reload()).catch(fallo);
+function mostrar(m) {
+  pendientes.delete(m.cid);
+  if (vistos.has(m.id)) return;
+  vistos.add(m.id);
+  const p = document.createElement("div"); p.textContent = m.yo + ": " + m.texto;
+  $("msgs").append(p); $("msgs").scrollTop = 1e6;
+}
+const enviar = (cid, chat) => ws?.readyState === 1 && ws.send(JSON.stringify({ cid, chat }));
+$("texto").onkeydown = e => {
+  const t = e.target.value.trim();
+  if (e.key !== "Enter" || !t) return;
+  const cid = crypto.randomUUID(); pendientes.set(cid, t); enviar(cid, t); e.target.value = "";
+  if (ws?.readyState !== 1) estado.textContent = "Sin conexión. Tu mensaje saldrá al volver.";
+};
 function conectar() {
   estado.textContent = "Conectando…";
-  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?yo=${encodeURIComponent(yo)}`);
-  ws.onopen = () => { enviado = ""; estado.textContent = "Conectado. Esperando a la otra persona…"; };
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onopen = () => { enviado = ""; estado.textContent = "Conectado. Esperando a la otra persona…"; pendientes.forEach((t, c) => enviar(c, t)); };
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
+    if (m.historial) return m.historial.forEach(mostrar);
+    if (m.msg) return mostrar(m.msg);
+    if (m.codigo) return aplicar({ estado: "codigo" });
     if (m.fuera) { otro?.dispose(); otro = null; estado.textContent = m.yo + " se desconectó"; return; }
     if (!otro) { otro = avatar(m.yo); otro.position.set(m.x, 0, m.z); }
     meta = m; estado.textContent = m.yo + " está en la playa";
   };
   ws.onclose = e => {
     otro?.dispose(); otro = null;
-    if (e.code === 4000) { estado.textContent = "Entraste desde otro dispositivo. Recarga para volver aquí."; return; }
-    estado.textContent = "Sin conexión. Reintentando…"; setTimeout(conectar, 2000);
+    if (e.code === 4001) return location.reload();
+    if (e.code === 4000) { estado.textContent = "Abriste la playa en otra ventana. Recarga para volver aquí."; return; }
+    estado.textContent = "Sin conexión. Reintentando…";
+    setTimeout(() => api("estado").then(d => d.estado === "dentro" ? conectar() : aplicar(d)).catch(conectar), 2000);
   };
 }
-document.querySelectorAll("button").forEach(b => b.onclick = () => {
-  yo = b.textContent; mio = avatar(yo); mio.position.x = yo === "Moisés" ? -1.5 : 1.5;
-  document.getElementById("inicio").remove(); conectar();
-});
+api("estado").then(aplicar).catch(fallo);
 lienzo.onpointerdown = e => { arrastre = [e.clientX, e.clientY]; lienzo.setPointerCapture(e.pointerId); };
 lienzo.onpointermove = e => { if (!arrastre) return; dx = (e.clientX - arrastre[0]) / 60; dy = (arrastre[1] - e.clientY) / 60; };
 lienzo.onpointerup = lienzo.onpointercancel = () => { arrastre = null; dx = dy = 0; };
-onkeydown = e => teclas[e.key.toLowerCase()] = true;
+onkeydown = e => { if (e.target.tagName !== "INPUT") teclas[e.key.toLowerCase()] = true; };
 onkeyup = e => teclas[e.key.toLowerCase()] = false;
 onblur = () => { for (const k in teclas) teclas[k] = false; };
 onresize = () => motor.resize();
