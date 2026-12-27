@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest"><title>Nuestra playa</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0f6e7a;font:17px "Trebuchet MS",sans-serif;color:#fff}
+canvas{width:100%;height:100%;touch-action:none;display:block}
+#inicio{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;background:#0f6e7a;padding:20px;text-align:center}
+button{font:inherit;font-size:20px;width:220px;padding:14px;border:0;border-radius:30px;background:#ffe3a3;color:#123}
+#estado{position:fixed;top:calc(env(safe-area-inset-top) + 8px);left:12px;right:12px;text-align:center;text-shadow:0 1px 4px #000;pointer-events:none}
+</style></head><body>
+<canvas id="c"></canvas><div id="estado"></div>
+<div id="inicio"><h1>¿Quién eres?</h1><button>Moisés</button><button>Grisbel</button><p>Arrastra el dedo para caminar. En computadora, usa WASD o las flechas.</p></div>
+<script src="https://cdn.jsdelivr.net/npm/babylonjs@7.54.0/babylon.js"></script>
+<script>
+const B = BABYLON, estado = document.getElementById("estado");
+if (!window.B) estado.textContent = "No cargó el 3D. Revisa tu conexión y recarga.";
+const lienzo = document.getElementById("c"), motor = new B.Engine(lienzo, true);
+const escena = new B.Scene(motor);
+escena.clearColor = new B.Color4(.55, .82, .92, 1);
+new B.HemisphericLight("luz", new B.Vector3(.3, 1, -.4), escena);
+const pintar = (malla, hex) => { const m = new B.StandardMaterial("", escena); m.diffuseColor = B.Color3.FromHexString(hex); m.specularColor = B.Color3.Black(); malla.material = m; return malla; };
+const mar = pintar(B.MeshBuilder.CreateGround("mar", { width: 200, height: 200 }, escena), "#1b93a6"); mar.position.y = -.1;
+pintar(B.MeshBuilder.CreateDisc("arena", { radius: 18, tessellation: 48 }, escena), "#eed9a0").rotation.x = Math.PI / 2;
+for (const [x, z] of [[-9,6],[8,9],[11,-4],[-12,-5],[2,13]]) {
+  const t = pintar(B.MeshBuilder.CreateCylinder("", { height: 4, diameterTop: .3, diameterBottom: .6 }, escena), "#8a5a32");
+  t.position.set(x, 2, z);
+  const h = pintar(B.MeshBuilder.CreateSphere("", { diameterX: 3.4, diameterY: 1, diameterZ: 3.4, segments: 8 }, escena), "#2f8f4e");
+  h.position.set(x, 4.1, z);
+}
+function avatar(nombre) {
+  const alto = nombre === "Moisés" ? 1.68 : 1.56, raiz = new B.TransformNode(nombre, escena);
+  const cuerpo = pintar(B.MeshBuilder.CreateCapsule("", { height: alto - .4, radius: .3 }, escena), nombre === "Moisés" ? "#2d5bd1" : "#d6477a");
+  cuerpo.position.y = (alto - .4) / 2; cuerpo.parent = raiz;
+  const cabeza = pintar(B.MeshBuilder.CreateSphere("", { diameter: .5 }, escena), "#c68c65");
+  cabeza.position.y = alto - .2; cabeza.parent = raiz;
+  const nariz = pintar(B.MeshBuilder.CreateBox("", { size: .1 }, escena), "#a86f4c");
+  nariz.position.set(0, alto - .2, .27); nariz.parent = raiz;
+  return raiz;
+}
+const camara = new B.FreeCamera("cam", new B.Vector3(0, 6, -9), escena);
+let yo, mio, ws, otro, meta, enviado = "", ultimo = 0, arrastre, dx = 0, dy = 0;
+const teclas = {};
+function conectar() {
+  estado.textContent = "Conectando…";
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?yo=${encodeURIComponent(yo)}`);
+  ws.onopen = () => { enviado = ""; estado.textContent = "Conectado. Esperando a la otra persona…"; };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.fuera) { otro?.dispose(); otro = null; estado.textContent = m.yo + " se desconectó"; return; }
+    if (!otro) { otro = avatar(m.yo); otro.position.set(m.x, 0, m.z); }
+    meta = m; estado.textContent = m.yo + " está en la playa";
+  };
+  ws.onclose = e => {
+    otro?.dispose(); otro = null;
+    if (e.code === 4000) { estado.textContent = "Entraste desde otro dispositivo. Recarga para volver aquí."; return; }
+    estado.textContent = "Sin conexión. Reintentando…"; setTimeout(conectar, 2000);
+  };
+}
+document.querySelectorAll("button").forEach(b => b.onclick = () => {
+  yo = b.textContent; mio = avatar(yo); mio.position.x = yo === "Moisés" ? -1.5 : 1.5;
+  document.getElementById("inicio").remove(); conectar();
+});
+lienzo.onpointerdown = e => { arrastre = [e.clientX, e.clientY]; lienzo.setPointerCapture(e.pointerId); };
+lienzo.onpointermove = e => { if (!arrastre) return; dx = (e.clientX - arrastre[0]) / 60; dy = (arrastre[1] - e.clientY) / 60; };
+lienzo.onpointerup = lienzo.onpointercancel = () => { arrastre = null; dx = dy = 0; };
+onkeydown = e => teclas[e.key.toLowerCase()] = true;
+onkeyup = e => teclas[e.key.toLowerCase()] = false;
+onblur = () => { for (const k in teclas) teclas[k] = false; };
+onresize = () => motor.resize();
+motor.runRenderLoop(() => {
+  const dt = Math.min(motor.getDeltaTime() / 1000, .05);
+  if (mio) {
+    let x = dx + !!(teclas.d || teclas.arrowright) - !!(teclas.a || teclas.arrowleft);
+    let z = dy + !!(teclas.w || teclas.arrowup) - !!(teclas.s || teclas.arrowdown);
+    const largo = Math.hypot(x, z);
+    if (largo > .15) {
+      const f = 5 * dt / Math.max(largo, 1);
+      mio.position.x += x * f; mio.position.z += z * f; mio.rotation.y = Math.atan2(x, z);
+      const d = Math.hypot(mio.position.x, mio.position.z);
+      if (d > 17) mio.position.scaleInPlace(17 / d);
+    }
+    camara.position.set(mio.position.x, 6, mio.position.z - 9);
+    camara.setTarget(mio.position.add(new B.Vector3(0, 1, 0)));
+    const dato = JSON.stringify({ x: +mio.position.x.toFixed(2), z: +mio.position.z.toFixed(2), r: +mio.rotation.y.toFixed(2) });
+    if (ws?.readyState === 1 && dato !== enviado && performance.now() - ultimo > 100) { ws.send(dato); enviado = dato; ultimo = performance.now(); }
+  } else camara.setTarget(B.Vector3.Zero());
+  if (otro) {
+    otro.position.x += (meta.x - otro.position.x) * Math.min(dt * 10, 1);
+    otro.position.z += (meta.z - otro.position.z) * Math.min(dt * 10, 1);
+    otro.rotation.y = meta.r;
+  }
+  escena.render();
+});
+</script></body></html>
